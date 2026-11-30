@@ -312,7 +312,7 @@
                             كيف تصلك النتائج؟
                         </p>
                         <p class="leading-relaxed text-amber-800">
-                            بمجرد أن ينهي أي لاعب الإجابة على الأسئلة في جواله، <strong>تُرسل إجاباته ودرجته تلقائياً إلى تبويب "3. نتائج اللاعبين"</strong> دون الحاجة لأي باركود إضافي من اللاعب!
+                            بمجرد أن ينهي أي لاعب الإجابة على الأسئلة في جواله، <strong>تُرسل إجاباته ودرجته تلقائياً إلى تبويب "3. نتائج اللاعبين"</strong> من أي شبكة أو جوال!
                         </p>
                     </div>
                 </div>
@@ -502,12 +502,6 @@
                     </button>
                 </div>
 
-                <!-- باركود النتيجة الفوري كبديل مضمون عند انقطاع الإنترنت -->
-                <div id="player-fallback-qr-box" class="hidden mt-5 pt-4 border-t border-slate-200/80 text-center">
-                    <p class="text-xs font-bold text-slate-600 mb-2">أو اعرض هذا الباركود للمنظم لمسحه فوراً:</p>
-                    <div id="player-result-qr" class="qr-wrapper inline-block bg-white p-3 rounded-2xl border border-slate-200 shadow-sm"></div>
-                </div>
-
                 <div class="mt-4">
                     <button onclick="switchToHostMode()" class="text-xs font-bold text-slate-400 hover:text-slate-600 underline">
                         العودة للوحة المنظم
@@ -671,46 +665,6 @@
                 }
             }
             return results;
-        }
-        } catch (err) {
-            console.warn("Firebase initialization warning:", err);
-        }
-
-        // دالة مهلة زمنية صارمة لمنع أي تعليق في الشبكة
-        function withTimeout(promise, ms = 5000) {
-            return Promise.race([
-                promise,
-                new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), ms))
-            ]);
-        }
-
-        async function ensureAuthenticated() {
-            if (!auth) return null;
-            if (auth.currentUser) {
-                currentUser = auth.currentUser;
-                return currentUser;
-            }
-            if (authPromise) return authPromise;
-
-            authPromise = (async () => {
-                try {
-                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                        const cred = await withTimeout(signInWithCustomToken(auth, __initial_auth_token), 5000);
-                        currentUser = cred.user;
-                    } else {
-                        const cred = await withTimeout(signInAnonymously(auth), 5000);
-                        currentUser = cred.user;
-                    }
-                    return currentUser;
-                } catch (err) {
-                    console.warn("Auth fallback:", err);
-                    return null;
-                } finally {
-                    authPromise = null;
-                }
-            })();
-
-            return authPromise;
         }
 
         // حالة المنظم (Host State)
