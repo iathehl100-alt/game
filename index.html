@@ -489,6 +489,12 @@
                     </button>
                 </div>
 
+                <!-- باركود النتيجة الفوري كبديل مضمون عند انقطاع الإنترنت -->
+                <div id="player-fallback-qr-box" class="hidden mt-5 pt-4 border-t border-slate-200/80 text-center">
+                    <p class="text-xs font-bold text-slate-600 mb-2">أو اعرض هذا الباركود للمنظم لمسحه فوراً:</p>
+                    <div id="player-result-qr" class="qr-wrapper inline-block bg-white p-3 rounded-2xl border border-slate-200 shadow-sm"></div>
+                </div>
+
                 <div class="mt-4">
                     <button onclick="switchToHostMode()" class="text-xs font-bold text-slate-400 hover:text-slate-600 underline">
                         العودة للوحة المنظم
@@ -622,11 +628,13 @@
         let collectedResults = [];
         let resultsUnsubscribe = null;
         let pollingIntervalId = null;
+        let isFetchingResults = false;
         let currentOpenedPlayerReport = null;
 
         // حالة اللاعب (Player State)
         let activeRoomId = null;
         let activePlayerQuiz = null;
+        let isSubmittingResult = false;
         let playerState = {
             name: "",
             currentIndex: 0,
@@ -1072,7 +1080,53 @@
         }
 
         async function fetchRoomResultsOnce(roomId) {
+            if (!db || !roomId || isFetchingResults) return;
+            isFetchingResults = true;
+            try {
+                const user = await ensureAuthenticated();
+                if (!user) return;
+                const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', `results_${roomId}`);
+                const snapshot = await withTimeout(getDocs(resultsColRef), 5000);
+                snapshot.forEach((docSnap) => {
+                    const data = docSnap.data();
+                    if (data && data.playerName) {
+                        const isNew = upsertPlayerResult({
+                            docId: docSnap.id,
+                            submissionId: data.submissionId || docSnap.id,
+                            ...data,
+                            answers: typeof data.answersJson === 'string' ? JSON.parse(data.answersJson) : (data.answers || [])
+                        });
+                        if (isNew) {
+                            showToast(`وصلت نتيجة جديدة من: ${data.playerName}`, "success");
+                        }
+                    }
+                });
+            } catch (err) {
+                // تجاهل أخطاء الفحص الدوري الصامتة
+            } finally {
+                isFetchingResults = false;
+            }
+        }
+
+        async function subscribeToRoomResults(roomId) {
             if (!db || !roomId) return;
+
+            if (resultsUnsubscribe) {
+                resultsUnsubscribe();
+                resultsUnsubscribe = null;
+            }
+            if (pollingIntervalId) {
+                clearInterval(pollingIntervalId);
+                pollingIntervalId = null;
+            }
+
+            // فحص دوري هادئ كل 4 ثوانٍ لتجنب الضغط على الشبكة
+            pollingIntervalId = setInterval(() => {
+                if (hostQuiz.roomId === roomId && !document.hidden) {
+                    fetchRoomResultsOnce(roomId);
+                }
+            }, 4000);
+
             const user = await ensureAuthenticated();
             if (!user) return;
             try {
@@ -1613,34 +1667,40 @@
         }
 
         async function sendResultToHost(payload) {
+            if (isSubmittingResult) return;
+            isSubmittingResult = true;
+
             const banner = document.getElementById('submission-status-banner');
             const iconBox = document.getElementById('submission-status-icon');
             const retryBtn = document.getElementById('btn-retry-submit');
+            const qrFallbackBox = document.getElementById('player-fallback-qr-box');
+
+            retryBtn.disabled = true;
+            retryBtn.classList.add('opacity-60', 'cursor-not-allowed');
 
             banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-extrabold inline-flex items-center gap-2";
             banner.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-indigo-600"></i><span>جاري إرسال نتيجتك واختياراتك للمنظم تلقائياً...</span>`;
-            retryBtn.classList.add('hidden');
 
             let sentSuccessfully = false;
 
-            // 1. الإرسال الفوري عبر قناة المتصفح إذا كان المنظم على نفس الجهاز
-            if (localChannel && activeRoomId) {
-                try {
-                    localChannel.postMessage({
-                        type: 'PLAYER_RESULT',
-                        roomId: activeRoomId,
-                        payload: payload
-                    });
-                    if (hostQuiz.roomId === activeRoomId) {
-                        upsertPlayerResult(payload);
-                        sentSuccessfully = true;
-                    }
-                } catch (e) {}
-            }
+            try {
+                // 1. الإرسال الفوري عبر قناة المتصفح إذا كان المنظم على نفس الجهاز
+                if (localChannel && activeRoomId) {
+                    try {
+                        localChannel.postMessage({
+                            type: 'PLAYER_RESULT',
+                            roomId: activeRoomId,
+                            payload: payload
+                        });
+                        if (hostQuiz.roomId === activeRoomId) {
+                            upsertPlayerResult(payload);
+                            sentSuccessfully = true;
+                        }
+                    } catch (e) {}
+                }
 
-            // 2. الإرسال السحابي المباشر إلى غرفة المنظم
-            if (db && activeRoomId) {
-                try {
+                // 2. الإرسال السحابي المباشر إلى غرفة المنظم ببيانات خفيفة بدون تكرار
+                if (db && activeRoomId) {
                     const user = await ensureAuthenticated();
                     if (user) {
                         const resultDocRef = doc(db, 'artifacts', appId, 'public', 'data', `results_${activeRoomId}`, payload.submissionId);
@@ -1651,12 +1711,16 @@
                             maxScore: payload.maxScore,
                             answersJson: JSON.stringify(payload.answers),
                             submittedAt: payload.submittedAt
-                        }), 12000);
+                        }, { merge: true }), 8000);
                         sentSuccessfully = true;
                     }
-                } catch (err) {
-                    console.warn("Cloud result send issue:", err);
                 }
+            } catch (err) {
+                console.warn("Cloud result send issue:", err);
+            } finally {
+                isSubmittingResult = false;
+                retryBtn.disabled = false;
+                retryBtn.classList.remove('opacity-60', 'cursor-not-allowed');
             }
 
             if (sentSuccessfully) {
@@ -1665,17 +1729,46 @@
                 banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-2";
                 banner.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i><span>تم إرسال نتيجتك واختياراتك إلى المنظم تلقائياً!</span>`;
                 retryBtn.classList.add('hidden');
+                qrFallbackBox.classList.add('hidden');
                 showToast("تم إرسال نتيجتك للمنظم بنجاح!", "success");
             } else {
                 iconBox.className = "w-16 h-16 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-3 text-3xl";
                 iconBox.innerHTML = `<i class="fa-solid fa-wifi"></i>`;
                 banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold inline-flex items-center gap-2";
-                banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-600"></i><span>تعذر الإرسال التلقائي عبر الشبكة؛ اضغط إعادة الإرسال أو انسخ كود النتيجة بالأسفل.</span>`;
+                banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-600"></i><span>الشبكة بطيئة حالياً؛ يمكنك المحاولة مرة أخرى أو نسخ كود النتيجة بالأسفل.</span>`;
                 retryBtn.classList.remove('hidden');
+                renderFallbackResultQR(payload);
             }
         }
 
+        function renderFallbackResultQR(payload) {
+            const qrFallbackBox = document.getElementById('player-fallback-qr-box');
+            const qrTarget = document.getElementById('player-result-qr');
+            if (!qrFallbackBox || !qrTarget) return;
+
+            const compact = {
+                id: payload.submissionId,
+                n: payload.playerName,
+                s: payload.score,
+                m: payload.maxScore,
+                t: payload.submittedAt,
+                a: (payload.answers || []).map(x => [x.qText, x.chosenText, x.correctText || "", x.isCorrect ? 1 : 0, x.isPoll ? 1 : 0])
+            };
+            const code = LZString.compressToEncodedURIComponent(JSON.stringify(compact));
+            qrTarget.innerHTML = "";
+            new QRCode(qrTarget, {
+                text: code,
+                width: 160,
+                height: 160,
+                colorDark: "#1e1b4b",
+                colorLight: "#ffffff",
+                correctLevel: QRCode.CorrectLevel.L
+            });
+            qrFallbackBox.classList.remove('hidden');
+        }
+
         window.retrySubmitResult = async function() {
+            if (isSubmittingResult) return;
             if (playerState.lastPayload) {
                 await sendResultToHost(playerState.lastPayload);
             }
