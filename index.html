@@ -549,35 +549,17 @@
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
-            <p class="text-xs text-slate-500">اكتب الرقم الذي أدخله المتسابقون (مثلاً: 1) لجلب كل نتائجهم فوراً:</p>
+            <p class="text-xs text-slate-500">اكتب الرقم الذي أدخله المتسابقون (مثلاً: 1) لجلب كل نتائجهم من أي جهاز أو شبكة فوراً:</p>
             <input type="number" id="manual-result-code-input" value="1" min="1" max="9999" placeholder="1" class="w-full p-3.5 rounded-2xl border-2 border-slate-200 focus:border-primary-500 outline-none text-2xl font-black text-center bg-slate-50" dir="ltr">
             <div class="flex justify-end gap-2 pt-2">
                 <button onclick="closeManualImportModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
-                <button onclick="importManualResultCode()" class="flex-1 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white font-bold text-xs">جلب النتائج</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- نافذة منبثقة (Modal) لإضافة كود نتيجة يدوياً كخيار احتياطي -->
-    <div id="manual-import-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl animate-fade-in space-y-4">
-            <div class="flex items-center justify-between">
-                <h3 class="text-lg font-black text-slate-900">إضافة نتيجة لاعب يدوياً</h3>
-                <button onclick="closeManualImportModal()" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center">
-                    <i class="fa-solid fa-xmark"></i>
-                </button>
-            </div>
-            <p class="text-xs text-slate-500">في حال أرسل لك اللاعب كود النتيجة نصياً، الصقه هنا لإضافته فوراً إلى قائمة النتائج:</p>
-            <textarea id="manual-result-code-input" rows="3" placeholder="الصق كود النتيجة هنا..." class="w-full p-3 rounded-xl border border-slate-200 focus:border-primary-500 outline-none text-xs font-mono bg-slate-50" dir="ltr"></textarea>
-            <div class="flex justify-end gap-2">
-                <button onclick="closeManualImportModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
-                <button onclick="importManualResultCode()" class="px-5 py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white font-bold text-xs">إضافة النتيجة</button>
+                <button id="btn-fetch-by-number" onclick="importManualResultCode()" class="flex-1 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white font-bold text-xs">جلب النتائج الآن</button>
             </div>
         </div>
     </div>
 
     <!-- ========================================================= -->
-    <!-- منطق التطبيق والربط السحابي الفوري (JavaScript + Firebase) -->
+    <!-- منطق التطبيق والربط السحابي الفوري عبر جميع الشبكات -->
     <!-- ========================================================= -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
@@ -599,6 +581,97 @@
                 auth = getAuth(app);
                 db = getFirestore(app);
             }
+        } catch (err) {
+            console.warn("Firebase initialization warning:", err);
+        }
+
+        // دالة مهلة زمنية صارمة لمنع أي تعليق في الشبكة
+        function withTimeout(promise, ms = 6000) {
+            return Promise.race([
+                promise,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), ms))
+            ]);
+        }
+
+        async function ensureAuthenticated() {
+            if (!auth) return null;
+            if (auth.currentUser) {
+                currentUser = auth.currentUser;
+                return currentUser;
+            }
+            if (authPromise) return authPromise;
+
+            authPromise = (async () => {
+                try {
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        const cred = await withTimeout(signInWithCustomToken(auth, __initial_auth_token), 5000);
+                        currentUser = cred.user;
+                    } else {
+                        const cred = await withTimeout(signInAnonymously(auth), 5000);
+                        currentUser = cred.user;
+                    }
+                    return currentUser;
+                } catch (err) {
+                    console.warn("Auth fallback:", err);
+                    return null;
+                } finally {
+                    authPromise = null;
+                }
+            })();
+
+            return authPromise;
+        }
+
+        // قناة سحابية عابرة للشبكات والأجهزة (Cross-Network Cloud Relay)
+        // تضمن وصول النتائج بين أي جوال (4G/5G) وأي كمبيوتر (Wi-Fi) في العالم فوراً
+        function getCloudRelayTopic(roomId) {
+            const safeRoom = String(roomId || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
+            return `tahadi_qr_v3_${safeRoom}`;
+        }
+
+        async function publishToCrossNetworkRelay(roomId, payload) {
+            const topic = getCloudRelayTopic(roomId);
+            const encoded = LZString.compressToEncodedURIComponent(JSON.stringify(payload));
+            const res = await withTimeout(fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+                method: 'POST',
+                headers: {
+                    'Title': 'QuizResult',
+                    'Priority': 'high'
+                },
+                body: encoded
+            }), 7000);
+            if (!res.ok) throw new Error('Relay HTTP ' + res.status);
+            return true;
+        }
+
+        async function fetchFromCrossNetworkRelay(roomId) {
+            const topic = getCloudRelayTopic(roomId);
+            const res = await withTimeout(fetch(`https://ntfy.sh/${encodeURIComponent(topic)}/json?poll=1&since=12h`, {
+                method: 'GET',
+                cache: 'no-store'
+            }), 7000);
+            if (!res.ok) return [];
+            const rawText = await res.text();
+            const lines = rawText.split('\n').filter(Boolean);
+            const results = [];
+            for (const line of lines) {
+                try {
+                    const evt = JSON.parse(line);
+                    if (evt && evt.event === 'message' && evt.message) {
+                        const decompressed = LZString.decompressFromEncodedURIComponent(evt.message);
+                        if (decompressed) {
+                            const parsed = JSON.parse(decompressed);
+                            if (parsed && parsed.playerName) {
+                                results.push(parsed);
+                            }
+                        }
+                    }
+                } catch (e) {
+                    // تجاهل السطور غير الصالحة
+                }
+            }
+            return results;
+        }
         } catch (err) {
             console.warn("Firebase initialization warning:", err);
         }
@@ -1102,27 +1175,40 @@
         }
 
         async function fetchRoomResultsOnce(roomId) {
-            if (!db || !roomId || isFetchingResults) return;
+            if (!roomId || isFetchingResults) return;
             isFetchingResults = true;
             try {
-                const user = await ensureAuthenticated();
-                if (!user) return;
-                const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'quiz_submissions');
-                const snapshot = await withTimeout(getDocs(resultsColRef), 5000);
-                snapshot.forEach((docSnap) => {
-                    const data = docSnap.data();
-                    if (data && data.roomId === roomId && data.playerName) {
-                        const isNew = upsertPlayerResult({
-                            docId: docSnap.id,
-                            submissionId: data.submissionId || docSnap.id,
-                            ...data,
-                            answers: typeof data.answersJson === 'string' ? JSON.parse(data.answersJson) : (data.answers || [])
-                        });
-                        if (isNew) {
-                            showToast(`وصلت نتيجة جديدة من: ${data.playerName} (رقم ${data.shortCode || '#'})`, "success");
-                        }
+                // 1. الجلب عبر الإنترنت من القناة السحابية العابرة للشبكات (تعمل بين أي جوال وأي كمبيوتر)
+                const relayResults = await fetchFromCrossNetworkRelay(roomId);
+                for (const item of relayResults) {
+                    const isNew = upsertPlayerResult(item);
+                    if (isNew) {
+                        showToast(`وصلت نتيجة جديدة من: ${item.playerName} (رقم ${item.shortCode || 1})`, "success");
                     }
-                });
+                }
+
+                // 2. الجلب من Firestore إذا كان متاحاً
+                if (db) {
+                    const user = await ensureAuthenticated();
+                    if (user) {
+                        const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'quiz_submissions');
+                        const snapshot = await withTimeout(getDocs(resultsColRef), 5000);
+                        snapshot.forEach((docSnap) => {
+                            const data = docSnap.data();
+                            if (data && data.roomId === roomId && data.playerName) {
+                                const isNew = upsertPlayerResult({
+                                    docId: docSnap.id,
+                                    submissionId: data.submissionId || docSnap.id,
+                                    ...data,
+                                    answers: typeof data.answersJson === 'string' ? JSON.parse(data.answersJson) : (data.answers || [])
+                                });
+                                if (isNew) {
+                                    showToast(`وصلت نتيجة جديدة من: ${data.playerName} (رقم ${data.shortCode || 1})`, "success");
+                                }
+                            }
+                        });
+                    }
+                }
             } catch (err) {
                 // تجاهل أخطاء الفحص الدوري الصامتة
             } finally {
@@ -1131,7 +1217,7 @@
         }
 
         async function subscribeToRoomResults(roomId) {
-            if (!db || !roomId) return;
+            if (!roomId) return;
 
             if (resultsUnsubscribe) {
                 resultsUnsubscribe();
@@ -1142,17 +1228,18 @@
                 pollingIntervalId = null;
             }
 
-            // تشغيل فحص دوري هادئ كل 3.5 ثوانٍ لضمان عدم فوات أي نتيجة دون ضغط على الشبكة
+            // فحص دوري عبر الإنترنت كل 3 ثوانٍ لجلب النتائج من أي جوال أو شبكة خارجية
             pollingIntervalId = setInterval(() => {
                 if (hostQuiz.roomId === roomId && !document.hidden) {
                     fetchRoomResultsOnce(roomId);
                 }
-            }, 3500);
-
-            const user = await ensureAuthenticated();
-            if (!user) return;
+            }, 3000);
 
             await fetchRoomResultsOnce(roomId);
+
+            if (!db) return;
+            const user = await ensureAuthenticated();
+            if (!user) return;
 
             try {
                 const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'quiz_submissions');
@@ -1167,12 +1254,12 @@
                                 answers: typeof data.answersJson === 'string' ? JSON.parse(data.answersJson) : (data.answers || [])
                             });
                             if (isNew) {
-                                showToast(`وصلت نتيجة جديدة من: ${data.playerName} (رقم ${data.shortCode || '#'})`, "success");
+                                showToast(`وصلت نتيجة جديدة من: ${data.playerName} (رقم ${data.shortCode || 1})`, "success");
                             }
                         }
                     });
                 }, (error) => {
-                    console.warn("Snapshot listener fallback to polling:", error);
+                    console.warn("Snapshot listener fallback to relay polling:", error);
                 });
             } catch (err) {
                 console.warn("Subscribe error:", err);
@@ -1180,9 +1267,7 @@
         }
 
         // =========================================================
-        // الاستيراد اليدوي برقم واحد فقط
-        // =========================================================
-        // الاستيراد اليدوي برقم واحد فقط (يجلب كل اللاعبين الذين اختاروا هذا الرقم)
+        // الاستيراد اليدوي برقم واحد فقط (يجلب كل اللاعبين الذين اختاروا هذا الرقم من أي شبكة)
         // =========================================================
         window.openManualImportModal = function() {
             document.getElementById('manual-result-code-input').value = "1";
@@ -1206,47 +1291,63 @@
                 return;
             }
 
-            let foundCount = 0;
-
-            // 1. البحث في السحابة عن جميع اللاعبين الذين أدخلوا هذا الرقم في نفس الغرفة أو بشكل عام
-            if (db) {
-                try {
-                    const user = await ensureAuthenticated();
-                    if (user) {
-                        const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'quiz_submissions');
-                        const snapshot = await withTimeout(getDocs(resultsColRef), 5000);
-                        snapshot.forEach((docSnap) => {
-                            const data = docSnap.data();
-                            const isSameRoom = !hostQuiz.roomId || data.roomId === hostQuiz.roomId;
-                            if (data && isSameRoom && Number(data.shortCode) === targetNumber && data.playerName) {
-                                upsertPlayerResult({
-                                    docId: docSnap.id,
-                                    submissionId: data.submissionId || docSnap.id,
-                                    ...data,
-                                    answers: typeof data.answersJson === 'string' ? JSON.parse(data.answersJson) : (data.answers || [])
-                                });
-                                foundCount++;
-                            }
-                        });
-                    }
-                } catch (e) {
-                    console.warn("Lookup by single number failed:", e);
-                }
+            const fetchBtn = document.getElementById('btn-fetch-by-number');
+            if (fetchBtn) {
+                fetchBtn.disabled = true;
+                fetchBtn.textContent = "جاري الجلب...";
             }
 
-            // 2. التحقق من القائمة المحلية أيضاً
-            const localMatches = collectedResults.filter(r => Number(r.shortCode) === targetNumber);
-            const totalMatched = Math.max(foundCount, localMatches.length);
-
-            if (totalMatched > 0) {
-                closeManualImportModal();
-                showToast(`تم جلب نتائج (${totalMatched}) متسابق بالرقم (${targetNumber}) بنجاح!`, "success");
-                if (totalMatched === 1) {
-                    const idx = collectedResults.findIndex(r => Number(r.shortCode) === targetNumber);
-                    if (idx !== -1) openPlayerDetailModal(idx);
+            try {
+                // 1. الجلب الفوري من القناة السحابية العابرة للشبكات لهذه الغرفة
+                if (hostQuiz.roomId) {
+                    const relayResults = await fetchFromCrossNetworkRelay(hostQuiz.roomId);
+                    for (const item of relayResults) {
+                        upsertPlayerResult(item);
+                    }
                 }
-            } else {
-                showToast(`لم يتم العثور على نتائج بالرقم (${targetNumber}) بعد.`, "error");
+
+                // 2. البحث في Firestore أيضاً
+                if (db) {
+                    try {
+                        const user = await ensureAuthenticated();
+                        if (user) {
+                            const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'quiz_submissions');
+                            const snapshot = await withTimeout(getDocs(resultsColRef), 5000);
+                            snapshot.forEach((docSnap) => {
+                                const data = docSnap.data();
+                                const isSameRoom = !hostQuiz.roomId || data.roomId === hostQuiz.roomId;
+                                if (data && isSameRoom && Number(data.shortCode) === targetNumber && data.playerName) {
+                                    upsertPlayerResult({
+                                        docId: docSnap.id,
+                                        submissionId: data.submissionId || docSnap.id,
+                                        ...data,
+                                        answers: typeof data.answersJson === 'string' ? JSON.parse(data.answersJson) : (data.answers || [])
+                                    });
+                                }
+                            });
+                        }
+                    } catch (e) {
+                        console.warn("Firestore lookup fallback:", e);
+                    }
+                }
+
+                const matchedPlayers = collectedResults.filter(r => Number(r.shortCode) === targetNumber);
+
+                if (matchedPlayers.length > 0) {
+                    closeManualImportModal();
+                    showToast(`تم جلب نتائج (${matchedPlayers.length}) متسابق بالرقم (${targetNumber}) بنجاح!`, "success");
+                    if (matchedPlayers.length === 1) {
+                        const idx = collectedResults.findIndex(r => Number(r.shortCode) === targetNumber);
+                        if (idx !== -1) openPlayerDetailModal(idx);
+                    }
+                } else {
+                    showToast(`لم تصل نتائج بالرقم (${targetNumber}) بعد. تأكد أن المتسابق ضغط على "إنهاء وإرسال الإجابات".`, "error");
+                }
+            } finally {
+                if (fetchBtn) {
+                    fetchBtn.disabled = false;
+                    fetchBtn.textContent = "جلب النتائج الآن";
+                }
             }
         };
 
@@ -1600,10 +1701,19 @@
             retryBtn.disabled = true;
 
             banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-extrabold inline-flex items-center gap-2";
-            banner.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-indigo-600"></i><span>جاري إرسال نتيجتك (رقم ${payload.shortCode}) للمنظم...</span>`;
+            banner.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-indigo-600"></i><span>جاري إرسال نتيجتك (رقم ${payload.shortCode}) عبر الإنترنت للمنظم...</span>`;
 
             let sentSuccess = false;
 
+            // 1. الإرسال عبر القناة السحابية العابرة للشبكات (تعمل من أي جوال أو شبكة خارجية)
+            try {
+                await publishToCrossNetworkRelay(payload.roomId, payload);
+                sentSuccess = true;
+            } catch (relayErr) {
+                console.warn("Cross-network relay error:", relayErr);
+            }
+
+            // 2. الإرسال المتوازي إلى Firestore كنسخة إضافية
             if (db) {
                 try {
                     const user = await ensureAuthenticated();
@@ -1631,12 +1741,12 @@
 
             if (sentSuccess) {
                 banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-2";
-                banner.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i><span>تم إرسال نتيجتك واختياراتك إلى المنظم تلقائياً!</span>`;
+                banner.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i><span>تم إرسال نتيجتك واختياراتك إلى المنظم بنجاح!</span>`;
                 retryBtn.classList.add('hidden');
                 showToast("وصلت نتيجتك إلى المنظم بنجاح!", "success");
             } else {
                 banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold inline-flex items-center gap-2";
-                banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-600"></i><span>تعذر الإرسال التلقائي لضعف الشبكة؛ أعطِ المنظم الرقم (${payload.shortCode})</span>`;
+                banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-600"></i><span>تأكد من اتصال الجوال بالإنترنت ثم اضغط إعادة الإرسال</span>`;
                 retryBtn.classList.remove('hidden');
             }
         }
