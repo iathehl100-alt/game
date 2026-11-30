@@ -402,6 +402,12 @@
                         <input type="text" id="player-name-input" placeholder="اكتب اسمك هنا..." class="w-full px-4 py-3.5 rounded-2xl border-2 border-slate-200 focus:border-primary-500 focus:ring-4 focus:ring-primary-100 outline-none text-base font-bold text-center bg-white">
                     </div>
 
+                    <div class="text-right">
+                        <label class="block text-xs font-bold text-slate-600 mb-1.5">رقم الربط لإرسال النتيجة (اتركه 1 كما هو)</label>
+                        <input type="number" id="player-code-input" value="1" min="1" max="9999" placeholder="1" class="w-full px-4 py-3 rounded-2xl border-2 border-slate-200 focus:border-primary-500 focus:ring-4 focus:ring-primary-100 outline-none text-xl font-black text-center text-primary-700 bg-indigo-50/50" dir="ltr">
+                        <p class="text-[11px] text-slate-400 mt-1 text-center">هذا الرقم يربط نتيجتك بلوحة المنظم مباشرة (عادي لو اختار الجميع رقم 1)</p>
+                    </div>
+
                     <button onclick="startPlayerQuiz()" class="w-full py-4 px-6 bg-gradient-to-l from-primary-600 to-indigo-600 hover:from-primary-700 hover:to-indigo-700 text-white font-extrabold text-base rounded-2xl shadow-xl shadow-primary-500/30 transition transform active:scale-98 flex items-center justify-center gap-2">
                         <span>ابدأ الإجابة الآن</span>
                         <i class="fa-solid fa-rocket"></i>
@@ -526,20 +532,28 @@
                     <button onclick="closePlayerDetailModal()" class="w-9 h-9 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 flex items-center justify-center">
                         <i class="fa-solid fa-xmark"></i>
                     </button>
+                </div>
+            </div>
+            <div id="modal-player-answers-list" class="p-5 overflow-y-auto space-y-3 flex-1">
+                <!-- تفاصيل كل سؤال واختيار اللاعب -->
+            </div>
+        </div>
+    </div>
+
     <!-- نافذة منبثقة (Modal) لإضافة نتيجة لاعب برقم واحد فقط -->
     <div id="manual-import-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
         <div class="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl animate-fade-in space-y-4 text-center">
             <div class="flex items-center justify-between">
-                <h3 class="text-lg font-black text-slate-900">إدخال رقم اللاعب</h3>
+                <h3 class="text-lg font-black text-slate-900">جلب النتائج بالرقم</h3>
                 <button onclick="closeManualImportModal()" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
-            <p class="text-xs text-slate-500">اكتب الرقم الواحد الذي ظهر عند اللاعب (مثلاً: 1 أو 2 أو 3) لجلب نتيجته فوراً:</p>
-            <input type="number" id="manual-result-code-input" min="1" max="999" placeholder="مثال: 1" class="w-full p-3.5 rounded-2xl border-2 border-slate-200 focus:border-primary-500 outline-none text-2xl font-black text-center bg-slate-50" dir="ltr">
+            <p class="text-xs text-slate-500">اكتب الرقم الذي أدخله المتسابقون (مثلاً: 1) لجلب كل نتائجهم فوراً:</p>
+            <input type="number" id="manual-result-code-input" value="1" min="1" max="9999" placeholder="1" class="w-full p-3.5 rounded-2xl border-2 border-slate-200 focus:border-primary-500 outline-none text-2xl font-black text-center bg-slate-50" dir="ltr">
             <div class="flex justify-end gap-2 pt-2">
                 <button onclick="closeManualImportModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
-                <button onclick="importManualResultCode()" class="flex-1 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white font-bold text-xs">جلب النتيجة</button>
+                <button onclick="importManualResultCode()" class="flex-1 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white font-bold text-xs">جلب النتائج</button>
             </div>
         </div>
     </div>
@@ -1168,10 +1182,12 @@
         // =========================================================
         // الاستيراد اليدوي برقم واحد فقط
         // =========================================================
+        // الاستيراد اليدوي برقم واحد فقط (يجلب كل اللاعبين الذين اختاروا هذا الرقم)
+        // =========================================================
         window.openManualImportModal = function() {
-            document.getElementById('manual-result-code-input').value = "";
+            document.getElementById('manual-result-code-input').value = "1";
             document.getElementById('manual-import-modal').classList.remove('hidden');
-            setTimeout(() => document.getElementById('manual-result-code-input').focus(), 100);
+            setTimeout(() => document.getElementById('manual-result-code-input').select(), 100);
         };
 
         window.closeManualImportModal = function() {
@@ -1181,56 +1197,528 @@
         window.importManualResultCode = async function() {
             const raw = document.getElementById('manual-result-code-input').value.trim();
             if (!raw) {
-                showToast("يرجى كتابة رقم اللاعب أولاً!", "warning");
+                showToast("يرجى كتابة الرقم أولاً!", "warning");
                 return;
             }
             const targetNumber = parseInt(raw, 10);
             if (isNaN(targetNumber) || targetNumber < 1) {
-                showToast("اكتب رقماً صحيحاً مثل: 1 أو 2 أو 3", "warning");
+                showToast("اكتب رقماً صحيحاً مثل: 1", "warning");
                 return;
             }
 
-            // 1. البحث في القائمة الحالية أولاً
-            const localMatch = collectedResults.find(r => Number(r.shortCode) === targetNumber);
-            if (localMatch) {
-                closeManualImportModal();
-                showToast(`اللاعب رقم (${targetNumber}) هو: ${localMatch.playerName}`, "success");
-                const idx = collectedResults.indexOf(localMatch);
-                if (idx !== -1) openPlayerDetailModal(idx);
-                return;
-            }
+            let foundCount = 0;
 
-            // 2. البحث في السحابة برقم اللاعب الواحد
-            if (db && hostQuiz.roomId) {
+            // 1. البحث في السحابة عن جميع اللاعبين الذين أدخلوا هذا الرقم في نفس الغرفة أو بشكل عام
+            if (db) {
                 try {
                     const user = await ensureAuthenticated();
                     if (user) {
                         const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'quiz_submissions');
                         const snapshot = await withTimeout(getDocs(resultsColRef), 5000);
-                        let foundDoc = null;
                         snapshot.forEach((docSnap) => {
                             const data = docSnap.data();
-                            if (data && data.roomId === hostQuiz.roomId && Number(data.shortCode) === targetNumber) {
-                                foundDoc = {
+                            const isSameRoom = !hostQuiz.roomId || data.roomId === hostQuiz.roomId;
+                            if (data && isSameRoom && Number(data.shortCode) === targetNumber && data.playerName) {
+                                upsertPlayerResult({
                                     docId: docSnap.id,
                                     submissionId: data.submissionId || docSnap.id,
                                     ...data,
                                     answers: typeof data.answersJson === 'string' ? JSON.parse(data.answersJson) : (data.answers || [])
-                                };
+                                });
+                                foundCount++;
                             }
                         });
-
-                        if (foundDoc) {
-                            upsertPlayerResult(foundDoc);
-                            closeManualImportModal();
-                            showToast(`تم جلب نتيجة اللاعب رقم (${targetNumber}): ${foundDoc.playerName}`, "success");
-                            return;
-                        }
                     }
                 } catch (e) {
                     console.warn("Lookup by single number failed:", e);
                 }
             }
 
-            showToast(`لم يتم العثور على لاعب بالرقم (${targetNumber}) في هذه الغرفة بعد.`, "error");
+            // 2. التحقق من القائمة المحلية أيضاً
+            const localMatches = collectedResults.filter(r => Number(r.shortCode) === targetNumber);
+            const totalMatched = Math.max(foundCount, localMatches.length);
+
+            if (totalMatched > 0) {
+                closeManualImportModal();
+                showToast(`تم جلب نتائج (${totalMatched}) متسابق بالرقم (${targetNumber}) بنجاح!`, "success");
+                if (totalMatched === 1) {
+                    const idx = collectedResults.findIndex(r => Number(r.shortCode) === targetNumber);
+                    if (idx !== -1) openPlayerDetailModal(idx);
+                }
+            } else {
+                showToast(`لم يتم العثور على نتائج بالرقم (${targetNumber}) بعد.`, "error");
+            }
         };
+
+        // =========================================================
+        // عرض بطاقات نتائج اللاعبين وتفاصيل كل لاعب
+        // =========================================================
+        function renderCollectedResults() {
+            const listContainer = document.getElementById('players-results-list');
+            const emptyState = document.getElementById('empty-results-state');
+            const countSpan = document.getElementById('total-players-count');
+            const badge = document.getElementById('results-badge');
+            const copyAllBtn = document.getElementById('btn-copy-all-results');
+            const clearBtn = document.getElementById('btn-clear-results');
+
+            countSpan.textContent = collectedResults.length;
+
+            if (collectedResults.length > 0) {
+                badge.textContent = collectedResults.length;
+                badge.classList.remove('hidden');
+                copyAllBtn.classList.remove('hidden');
+                clearBtn.classList.remove('hidden');
+                emptyState.classList.add('hidden');
+            } else {
+                badge.classList.add('hidden');
+                copyAllBtn.classList.add('hidden');
+                clearBtn.classList.add('hidden');
+                emptyState.classList.remove('hidden');
+                listContainer.innerHTML = "";
+                return;
+            }
+
+            listContainer.innerHTML = collectedResults.map((player, idx) => {
+                const timeStr = player.submittedAt ? new Date(player.submittedAt).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : '';
+                const scoreBadge = player.maxScore > 0
+                    ? `<span class="px-3 py-1 rounded-xl bg-emerald-100 text-emerald-800 font-extrabold text-xs">${player.score} / ${player.maxScore}</span>`
+                    : `<span class="px-3 py-1 rounded-xl bg-indigo-100 text-indigo-800 font-extrabold text-xs">استطلاع</span>`;
+
+                return `
+                    <div onclick="openPlayerDetailModal(${idx})" class="cursor-pointer p-4 rounded-2xl bg-white border border-slate-200/80 hover:border-primary-400 shadow-sm hover:shadow-md transition flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-3">
+                            <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-primary-600 to-indigo-700 text-white font-black text-base flex items-center justify-center shrink-0 shadow-sm">
+                                ${escapeHTML(String(player.shortCode || 1))}
+                            </div>
+                            <div>
+                                <h4 class="font-extrabold text-slate-900 text-base">${escapeHTML(player.playerName)}</h4>
+                                <p class="text-[11px] text-slate-500">رقم الربط: <strong class="text-primary-600">${escapeHTML(String(player.shortCode || 1))}</strong> ${timeStr ? '• ' + timeStr : ''}</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            ${scoreBadge}
+                            <i class="fa-solid fa-chevron-left text-slate-400 text-xs"></i>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        window.openPlayerDetailModal = function(index) {
+            const player = collectedResults[index];
+            if (!player) return;
+            currentOpenedPlayerReport = player;
+
+            document.getElementById('modal-player-name').textContent = `${player.playerName} (رقم ${player.shortCode || 1})`;
+            document.getElementById('modal-player-score').textContent = player.maxScore > 0 ? `${player.score} / ${player.maxScore}` : 'استطلاع';
+
+            const answersList = document.getElementById('modal-player-answers-list');
+            const answers = player.answers || [];
+
+            answersList.innerHTML = answers.map((ans, i) => {
+                let statusBadge = '';
+                let cardStyle = 'bg-slate-50 border-slate-200';
+                if (ans.isPoll) {
+                    statusBadge = '<span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[11px] font-bold">اختيار رأي</span>';
+                } else if (ans.isCorrect) {
+                    statusBadge = '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold"><i class="fa-solid fa-check ml-1"></i>إجابة صحيحة</span>';
+                    cardStyle = 'bg-emerald-50/50 border-emerald-200';
+                } else {
+                    statusBadge = '<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[11px] font-bold"><i class="fa-solid fa-xmark ml-1"></i>إجابة خاطئة</span>';
+                    cardStyle = 'bg-rose-50/50 border-rose-200';
+                }
+
+                return `
+                    <div class="p-3.5 rounded-2xl border ${cardStyle} space-y-1.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-xs font-extrabold text-slate-500">سؤال ${i + 1}</span>
+                            ${statusBadge}
+                        </div>
+                        <p class="font-bold text-slate-900 text-sm">${escapeHTML(ans.questionText)}</p>
+                        <p class="text-xs text-slate-700">اختيار اللاعب: <strong class="text-primary-700">${escapeHTML(ans.selectedOption || 'لم يجب')}</strong></p>
+                        ${(!ans.isPoll && !ans.isCorrect && ans.correctOption) ? `<p class="text-xs text-emerald-700">الإجابة الصحيحة: <strong>${escapeHTML(ans.correctOption)}</strong></p>` : ''}
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('player-detail-modal').classList.remove('hidden');
+        };
+
+        window.closePlayerDetailModal = function() {
+            document.getElementById('player-detail-modal').classList.add('hidden');
+        };
+
+        window.copyAllResultsSummary = function() {
+            if (collectedResults.length === 0) return;
+            const lines = [`نتائج مسابقة: ${hostQuiz.title}`, `عدد المشاركين: ${collectedResults.length}`, '------------------------'];
+            collectedResults.forEach((p, idx) => {
+                const scoreText = p.maxScore > 0 ? `(${p.score}/${p.maxScore})` : '(استطلاع)';
+                lines.push(`${idx + 1}. ${p.playerName} ${scoreText}`);
+                (p.answers || []).forEach((a, qIdx) => {
+                    lines.push(`   - س${qIdx + 1}: ${a.selectedOption}`);
+                });
+            });
+            copyTextFallback(lines.join('\n'), "تم نسخ ملخص جميع النتائج واختيارات اللاعبين!");
+        };
+
+        window.clearAllResults = function() {
+            collectedResults = [];
+            renderCollectedResults();
+            showToast("تم مسح قائمة النتائج المعروضة", "info");
+        };
+
+        // =========================================================
+        // دوال اللاعب / المتسابق (PLAYER FUNCTIONS)
+        // =========================================================
+        async function handlePlayerEntry(roomParam, encodedQuizData) {
+            activeRoomId = roomParam || 'default_room';
+            const loadingScreen = document.getElementById('player-loading-screen');
+            const welcomeScreen = document.getElementById('player-welcome-screen');
+            const quizScreen = document.getElementById('player-quiz-screen');
+            const resultScreen = document.getElementById('player-result-screen');
+
+            quizScreen.classList.add('hidden');
+            resultScreen.classList.add('hidden');
+
+            // 1. فك الضغط الفوري من الرابط (0ms بدون انتظار الشبكة)
+            if (encodedQuizData) {
+                try {
+                    const decompressed = LZString.decompressFromEncodedURIComponent(encodedQuizData);
+                    if (decompressed) {
+                        const parsed = JSON.parse(decompressed);
+                        activePlayerQuiz = {
+                            title: parsed.t || "مسابقة التحدي",
+                            questions: (parsed.q || []).map((item, idx) => ({
+                                id: idx + 1,
+                                text: item[0],
+                                options: item[1],
+                                correctIndex: item[2],
+                                isPoll: item[3] === 1
+                            }))
+                        };
+                    }
+                } catch (e) {
+                    console.warn("Failed to decode inline quiz data:", e);
+                }
+            }
+
+            // 2. إذا لم تتوفر في الرابط، اجلبها من السحابة
+            if (!activePlayerQuiz && db && roomParam) {
+                welcomeScreen.classList.add('hidden');
+                loadingScreen.classList.remove('hidden');
+                try {
+                    const user = await ensureAuthenticated();
+                    if (user) {
+                        const roomDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'quiz_rooms', roomParam);
+                        const roomSnap = await withTimeout(getDoc(roomDocRef), 5000);
+                        if (roomSnap.exists()) {
+                            const data = roomSnap.data();
+                            activePlayerQuiz = {
+                                title: data.title || "مسابقة التحدي",
+                                questions: JSON.parse(data.questionsJson || "[]")
+                            };
+                        }
+                    }
+                } catch (err) {
+                    console.warn("Cloud fetch room error:", err);
+                }
+                loadingScreen.classList.add('hidden');
+            }
+
+            if (!activePlayerQuiz || !activePlayerQuiz.questions || activePlayerQuiz.questions.length === 0) {
+                showToast("تعذر العثور على أسئلة المسابقة في هذا الرابط!", "error");
+                return;
+            }
+
+            document.getElementById('player-quiz-title').textContent = activePlayerQuiz.title;
+            document.getElementById('player-total-q').textContent = activePlayerQuiz.questions.length;
+            welcomeScreen.classList.remove('hidden');
+        }
+
+        window.startPlayerQuiz = function() {
+            const nameInput = document.getElementById('player-name-input').value.trim();
+            if (!nameInput) {
+                showToast("يرجى كتابة اسمك أولاً للبدء!", "warning");
+                document.getElementById('player-name-input').focus();
+                return;
+            }
+
+            const codeRaw = document.getElementById('player-code-input').value.trim();
+            const chosenNumber = parseInt(codeRaw, 10);
+            playerState.singleNumber = (!isNaN(chosenNumber) && chosenNumber >= 1) ? chosenNumber : 1;
+
+            playerState.name = nameInput;
+            playerState.currentIndex = 0;
+            playerState.answers = new Array(activePlayerQuiz.questions.length).fill(null);
+
+            document.getElementById('player-welcome-screen').classList.add('hidden');
+            document.getElementById('player-quiz-screen').classList.remove('hidden');
+            document.getElementById('player-display-name').textContent = `${playerState.name} (#${playerState.singleNumber})`;
+            document.getElementById('total-q-num').textContent = activePlayerQuiz.questions.length;
+
+            renderCurrentPlayerQuestion();
+        };
+
+        function renderCurrentPlayerQuestion() {
+            const q = activePlayerQuiz.questions[playerState.currentIndex];
+            const total = activePlayerQuiz.questions.length;
+            const currentNum = playerState.currentIndex + 1;
+
+            document.getElementById('current-q-num').textContent = currentNum;
+            document.getElementById('quiz-progress-bar').style.width = `${(currentNum / total) * 100}%`;
+            document.getElementById('active-q-text').textContent = q.text;
+
+            const typeBadge = document.getElementById('q-type-badge');
+            if (q.isPoll) {
+                typeBadge.classList.remove('hidden');
+            } else {
+                typeBadge.classList.add('hidden');
+            }
+
+            const optionsContainer = document.getElementById('active-q-options');
+            const selectedIdx = playerState.answers[playerState.currentIndex];
+
+            optionsContainer.innerHTML = q.options.map((opt, idx) => {
+                const isSelected = selectedIdx === idx;
+                return `
+                    <button onclick="selectPlayerOption(${idx})" class="w-full text-right p-4 rounded-2xl border-2 transition flex items-center justify-between gap-3 ${isSelected ? 'border-primary-600 bg-primary-50/80 text-primary-900 shadow-sm' : 'border-slate-200 bg-white hover:border-primary-300 text-slate-800'}">
+                        <span class="font-bold text-sm sm:text-base">${escapeHTML(opt)}</span>
+                        <span class="w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 ${isSelected ? 'border-primary-600 bg-primary-600 text-white' : 'border-slate-300'}">
+                            ${isSelected ? '<i class="fa-solid fa-check text-xs"></i>' : ''}
+                        </span>
+                    </button>
+                `;
+            }).join('');
+
+            document.getElementById('btn-prev-q').disabled = playerState.currentIndex === 0;
+            const nextBtnText = document.getElementById('btn-next-q-text');
+            nextBtnText.textContent = (playerState.currentIndex === total - 1) ? "إنهاء وإرسال الإجابات" : "السؤال التالي";
+        }
+
+        window.selectPlayerOption = function(optIdx) {
+            playerState.answers[playerState.currentIndex] = optIdx;
+            renderCurrentPlayerQuestion();
+        };
+
+        window.prevPlayerQuestion = function() {
+            if (playerState.currentIndex > 0) {
+                playerState.currentIndex--;
+                renderCurrentPlayerQuestion();
+            }
+        };
+
+        window.nextPlayerQuestion = async function() {
+            if (playerState.answers[playerState.currentIndex] === null) {
+                showToast("يرجى اختيار إجابة قبل المتابعة!", "warning");
+                return;
+            }
+
+            if (playerState.currentIndex < activePlayerQuiz.questions.length - 1) {
+                playerState.currentIndex++;
+                renderCurrentPlayerQuestion();
+            } else {
+                await finishAndSubmitPlayerQuiz();
+            }
+        };
+
+        async function finishAndSubmitPlayerQuiz() {
+            let score = 0;
+            let maxScore = 0;
+            const detailedAnswers = activePlayerQuiz.questions.map((q, idx) => {
+                const chosenIdx = playerState.answers[idx];
+                const chosenText = chosenIdx !== null ? q.options[chosenIdx] : "";
+                const correctText = (!q.isPoll && q.correctIndex >= 0) ? q.options[q.correctIndex] : "";
+                const isCorrect = !q.isPoll && chosenIdx === q.correctIndex;
+
+                if (!q.isPoll) {
+                    maxScore++;
+                    if (isCorrect) score++;
+                }
+
+                return {
+                    questionText: q.text,
+                    selectedOption: chosenText,
+                    correctOption: correctText,
+                    isCorrect: isCorrect,
+                    isPoll: q.isPoll
+                };
+            });
+
+            // معرّف فريد لكل متسابق حتى لو اختار الجميع نفس الرقم (1)
+            const submissionId = 'sub_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 7);
+            const payload = {
+                submissionId: submissionId,
+                roomId: activeRoomId,
+                shortCode: playerState.singleNumber,
+                playerName: playerState.name,
+                score: score,
+                maxScore: maxScore,
+                answers: detailedAnswers,
+                submittedAt: Date.now()
+            };
+            playerState.lastPayload = payload;
+
+            // الانتقال لشاشة النتيجة
+            document.getElementById('player-quiz-screen').classList.add('hidden');
+            document.getElementById('player-result-screen').classList.remove('hidden');
+            document.getElementById('finish-player-name').textContent = playerState.name;
+            document.getElementById('player-single-number-display').textContent = playerState.singleNumber;
+            document.getElementById('player-final-score').textContent = score;
+            document.getElementById('player-max-score').textContent = maxScore;
+
+            const summaryContainer = document.getElementById('player-own-summary');
+            summaryContainer.innerHTML = detailedAnswers.map((a, i) => `
+                <div class="p-2.5 rounded-xl bg-white border border-slate-200/70 flex items-center justify-between gap-2">
+                    <span class="text-slate-700 font-bold truncate">س${i + 1}: ${escapeHTML(a.selectedOption)}</span>
+                    ${a.isPoll
+                        ? '<span class="text-indigo-600 font-bold shrink-0">تم الاختيار</span>'
+                        : (a.isCorrect
+                            ? '<span class="text-emerald-600 font-extrabold shrink-0"><i class="fa-solid fa-check"></i> صحيح</span>'
+                            : '<span class="text-rose-600 font-extrabold shrink-0"><i class="fa-solid fa-xmark"></i> خطأ</span>')}
+                </div>
+            `).join('');
+
+            // إرسال محلي فوري عبر BroadcastChannel
+            if (localChannel) {
+                localChannel.postMessage({
+                    type: 'PLAYER_RESULT',
+                    roomId: activeRoomId,
+                    payload: payload
+                });
+            }
+
+            // الإرسال التلقائي إلى السحابة
+            await submitPayloadToCloud(payload);
+        }
+
+        async function submitPayloadToCloud(payload) {
+            if (isSubmittingResult) return;
+            isSubmittingResult = true;
+
+            const banner = document.getElementById('submission-status-banner');
+            const retryBtn = document.getElementById('btn-retry-submit');
+            retryBtn.disabled = true;
+
+            banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-extrabold inline-flex items-center gap-2";
+            banner.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-indigo-600"></i><span>جاري إرسال نتيجتك (رقم ${payload.shortCode}) للمنظم...</span>`;
+
+            let sentSuccess = false;
+
+            if (db) {
+                try {
+                    const user = await ensureAuthenticated();
+                    if (user) {
+                        const subDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'quiz_submissions', payload.submissionId);
+                        await withTimeout(setDoc(subDocRef, {
+                            submissionId: payload.submissionId,
+                            roomId: payload.roomId,
+                            shortCode: payload.shortCode,
+                            playerName: payload.playerName,
+                            score: payload.score,
+                            maxScore: payload.maxScore,
+                            answersJson: JSON.stringify(payload.answers),
+                            submittedAt: payload.submittedAt
+                        }), 7000);
+                        sentSuccess = true;
+                    }
+                } catch (err) {
+                    console.warn("Cloud submission error:", err);
+                }
+            }
+
+            isSubmittingResult = false;
+            retryBtn.disabled = false;
+
+            if (sentSuccess) {
+                banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-2";
+                banner.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i><span>تم إرسال نتيجتك واختياراتك إلى المنظم تلقائياً!</span>`;
+                retryBtn.classList.add('hidden');
+                showToast("وصلت نتيجتك إلى المنظم بنجاح!", "success");
+            } else {
+                banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold inline-flex items-center gap-2";
+                banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-600"></i><span>تعذر الإرسال التلقائي لضعف الشبكة؛ أعطِ المنظم الرقم (${payload.shortCode})</span>`;
+                retryBtn.classList.remove('hidden');
+            }
+        }
+
+        window.retrySubmitResult = async function() {
+            if (playerState.lastPayload) {
+                await submitPayloadToCloud(playerState.lastPayload);
+            }
+        };
+
+        window.copyPlayerResultCode = function() {
+            const numStr = String(playerState.singleNumber || 1);
+            copyTextFallback(numStr, `تم نسخ الرقم (${numStr})! أرسله للمنظم.`);
+        };
+
+        window.switchToHostMode = function() {
+            window.history.replaceState({}, document.title, window.location.pathname);
+            document.getElementById('player-view').classList.add('hidden');
+            document.getElementById('host-view').classList.remove('hidden');
+            renderHostQuestions();
+            renderCollectedResults();
+            if (hostQuiz.roomId) {
+                subscribeToRoomResults(hostQuiz.roomId);
+            }
+        };
+
+        // =========================================================
+        // أدوات مساعدة عامة (Utilities)
+        // =========================================================
+        function copyTextFallback(text, successMsg) {
+            const tempInput = document.createElement('textarea');
+            tempInput.value = text;
+            tempInput.style.position = 'fixed';
+            tempInput.style.opacity = '0';
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            try {
+                document.execCommand('copy');
+                showToast(successMsg || "تم النسخ بنجاح!", "success");
+            } catch (err) {
+                showToast("تعذر النسخ التلقائي", "error");
+            }
+            document.body.removeChild(tempInput);
+        }
+
+        function escapeHTML(str) {
+            if (!str) return "";
+            return String(str)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        function showToast(message, type = "info") {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            const colors = {
+                success: 'bg-emerald-600 text-white',
+                warning: 'bg-amber-500 text-white',
+                error: 'bg-rose-600 text-white',
+                info: 'bg-slate-800 text-white'
+            };
+            const icons = {
+                success: 'fa-circle-check',
+                warning: 'fa-triangle-exclamation',
+                error: 'fa-circle-xmark',
+                info: 'fa-circle-info'
+            };
+
+            toast.className = `${colors[type] || colors.info} px-4 py-3 rounded-2xl shadow-xl text-xs sm:text-sm font-bold flex items-center gap-2.5 animate-fade-in pointer-events-auto`;
+            toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info}"></i><span>${escapeHTML(message)}</span>`;
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateY(-10px)';
+                toast.style.transition = 'all 0.3s ease';
+                setTimeout(() => toast.remove(), 300);
+            }, 3500);
+        }
+    </script>
+</body>
+</html>
