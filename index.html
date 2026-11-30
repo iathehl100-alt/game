@@ -1120,55 +1120,12 @@
                 pollingIntervalId = null;
             }
 
-            // فحص دوري هادئ كل 4 ثوانٍ لتجنب الضغط على الشبكة
+            // تشغيل فحص دوري هادئ كل 3.5 ثوانٍ لضمان عدم فوات أي نتيجة دون ضغط على الشبكة
             pollingIntervalId = setInterval(() => {
                 if (hostQuiz.roomId === roomId && !document.hidden) {
                     fetchRoomResultsOnce(roomId);
                 }
-            }, 4000);
-
-            const user = await ensureAuthenticated();
-            if (!user) return;
-            try {
-                const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', `results_${roomId}`);
-                const snapshot = await getDocs(resultsColRef);
-                snapshot.forEach((docSnap) => {
-                    const data = docSnap.data();
-                    if (data && data.playerName) {
-                        const isNew = upsertPlayerResult({
-                            docId: docSnap.id,
-                            submissionId: data.submissionId || docSnap.id,
-                            ...data,
-                            answers: typeof data.answersJson === 'string' ? JSON.parse(data.answersJson) : (data.answers || [])
-                        });
-                        if (isNew) {
-                            showToast(`وصلت نتيجة جديدة من: ${data.playerName}`, "success");
-                        }
-                    }
-                });
-            } catch (err) {
-                // تجاهل أخطاء الفحص الدوري الصامتة
-            }
-        }
-
-        async function subscribeToRoomResults(roomId) {
-            if (!db || !roomId) return;
-
-            if (resultsUnsubscribe) {
-                resultsUnsubscribe();
-                resultsUnsubscribe = null;
-            }
-            if (pollingIntervalId) {
-                clearInterval(pollingIntervalId);
-                pollingIntervalId = null;
-            }
-
-            // تشغيل فحص دوري تلقائي كل ثانيتين لضمان عدم فوات أي نتيجة أبداً
-            pollingIntervalId = setInterval(() => {
-                if (hostQuiz.roomId === roomId) {
-                    fetchRoomResultsOnce(roomId);
-                }
-            }, 2500);
+            }, 3500);
 
             const user = await ensureAuthenticated();
             if (!user) return;
@@ -1698,13 +1655,13 @@
                         }
                     } catch (e) {}
                 }
-
-                // 2. الإرسال السحابي المباشر إلى غرفة المنظم ببيانات خفيفة بدون تكرار
+                // 2. الإرسال السحابي المباشر إلى مجموعة النتائج الموحدة
                 if (db && activeRoomId) {
                     const user = await ensureAuthenticated();
                     if (user) {
-                        const resultDocRef = doc(db, 'artifacts', appId, 'public', 'data', `results_${activeRoomId}`, payload.submissionId);
+                        const resultDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'quiz_submissions', payload.submissionId);
                         await withTimeout(setDoc(resultDocRef, {
+                            roomId: activeRoomId,
                             submissionId: payload.submissionId,
                             playerName: payload.playerName,
                             score: payload.score,
