@@ -113,9 +113,9 @@
     <main class="max-w-5xl mx-auto px-4 py-6 sm:py-8">
 
         <!-- ========================================================= -->
-        <!-- 1. واجهة المنظم (HOST VIEW) -->
+        <!-- 1. واجهة المنظم (HOST VIEW) - مخفية افتراضياً لمنع وميضها للاعب -->
         <!-- ========================================================= -->
-        <section id="host-view" class="space-y-6 animate-fade-in">
+        <section id="host-view" class="hidden space-y-6 animate-fade-in">
             
             <!-- شريط التنقل بين تبويبات المنظم -->
             <div class="grid grid-cols-3 gap-2 p-1.5 bg-slate-200/70 rounded-2xl max-w-2xl mx-auto">
@@ -281,6 +281,16 @@
                         <div id="entry-qr-container" class="qr-wrapper hidden"></div>
                         <div class="mt-3 text-xs font-bold text-slate-400">
                             عدد الأسئلة: <span id="share-q-count" class="text-primary-600">0</span>
+                        </div>
+                    </div>
+
+                    <!-- حقل الرابط القابل للنسخ المباشر -->
+                    <div class="max-w-md mx-auto mb-4">
+                        <div class="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-1.5">
+                            <input type="text" id="share-url-display" readonly dir="ltr" class="w-full bg-transparent text-xs text-slate-600 px-2 outline-none font-mono" value="">
+                            <button onclick="copyShareLink()" class="px-3 py-2 bg-primary-600 hover:bg-primary-700 text-white font-bold rounded-lg text-xs shrink-0 transition">
+                                نسخ
+                            </button>
                         </div>
                     </div>
 
@@ -549,7 +559,60 @@
 
         // تهيئة Firebase
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'barcode-quiz-app';
-// ... existing code ... -->
+        let app = null;
+        let auth = null;
+        let db = null;
+        let currentUser = null;
+        let authPromise = null;
+
+        try {
+            if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                const firebaseConfig = JSON.parse(__firebase_config);
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+            }
+        } catch (err) {
+            console.warn("Firebase initialization warning:", err);
+        }
+
+        // دالة مهلة زمنية صارمة لمنع أي تعليق في الشبكة
+        function withTimeout(promise, ms = 5000) {
+            return Promise.race([
+                promise,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), ms))
+            ]);
+        }
+
+        async function ensureAuthenticated() {
+            if (!auth) return null;
+            if (auth.currentUser) {
+                currentUser = auth.currentUser;
+                return currentUser;
+            }
+            if (authPromise) return authPromise;
+
+            authPromise = (async () => {
+                try {
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        const cred = await withTimeout(signInWithCustomToken(auth, __initial_auth_token), 5000);
+                        currentUser = cred.user;
+                    } else {
+                        const cred = await withTimeout(signInAnonymously(auth), 5000);
+                        currentUser = cred.user;
+                    }
+                    return currentUser;
+                } catch (err) {
+                    console.warn("Auth fallback:", err);
+                    return null;
+                } finally {
+                    authPromise = null;
+                }
+            })();
+
+            return authPromise;
+        }
+
         // حالة المنظم (Host State)
         let hostQuiz = {
             roomId: null,
@@ -562,22 +625,70 @@
         let currentOpenedPlayerReport = null;
 
         // حالة اللاعب (Player State)
-// ... existing code ... -->
-        // تهيئة التطبيق عند التحميل
-        window.addEventListener('DOMContentLoaded', async () => {
-            const urlParams = new URLSearchParams(window.location.search);
-            const roomParam = urlParams.get('room');
-            const encodedQuizData = urlParams.get('d');
+        let activeRoomId = null;
+        let activePlayerQuiz = null;
+        let playerState = {
+            name: "",
+            currentIndex: 0,
+            answers: [],
+            lastPayload: null
+        };
 
-            if (roomParam || encodedQuizData) {
-                // دخول مباشر للاعب عبر الرابط أو الباركود
+        // قناة مزامنة فورية بين النوافذ/التبويبات المفتوحة
+        const localChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('barcode_quiz_sync') : null;
+        if (localChannel) {
+            localChannel.onmessage = (event) => {
+                if (event.data && event.data.type === 'PLAYER_RESULT') {
+                    const res = event.data.payload;
+                    if (res && (!hostQuiz.roomId || event.data.roomId === hostQuiz.roomId)) {
+                        const isNew = upsertPlayerResult(res);
+                        if (isNew) {
+                            showToast(`وصلت نتيجة جديدة من: ${res.playerName}`, "success");
+                        }
+                    }
+                }
+            };
+        }
+
+        // استخراج معاملات الدخول سواء كانت في ? أو في # (Hash) لضمان عدم ضياعها عند إعادة التوجيه
+        function extractEntryParams() {
+            const searchParams = new URLSearchParams(window.location.search);
+            let hashStr = window.location.hash || "";
+            if (hashStr.startsWith("#")) hashStr = hashStr.substring(1);
+            if (hashStr.startsWith("?")) hashStr = hashStr.substring(1);
+            const hashParams = new URLSearchParams(hashStr);
+
+            const roomParam = hashParams.get('room') || searchParams.get('room');
+            const encodedQuizData = hashParams.get('d') || searchParams.get('d');
+            const isPlayMode = hashParams.get('play') === '1' || searchParams.get('play') === '1';
+
+            return { roomParam, encodedQuizData, isPlayMode };
+        }
+
+        // تشغيل الفحص الفوري للرابط قبل أو أثناء تحميل الصفحة
+        async function bootApp() {
+            const { roomParam, encodedQuizData, isPlayMode } = extractEntryParams();
+
+            if (roomParam || encodedQuizData || isPlayMode) {
+                // إخفاء لوحة المنظم وإظهار واجهة اللاعب حصرياً
+                document.getElementById('host-view').classList.add('hidden');
+                document.getElementById('player-view').classList.remove('hidden');
                 await handlePlayerEntry(roomParam, encodedQuizData);
             } else {
                 // وضع المنظم الافتراضي
+                document.getElementById('player-view').classList.add('hidden');
+                document.getElementById('host-view').classList.remove('hidden');
                 renderHostQuestions();
                 renderCollectedResults();
             }
-        });
+        }
+
+        if (document.readyState === 'loading') {
+            window.addEventListener('DOMContentLoaded', bootApp);
+        } else {
+            bootApp();
+        }
+        window.addEventListener('hashchange', bootApp);
 
         // =========================================================
         // دوال المنظم (HOST FUNCTIONS)
@@ -600,7 +711,6 @@
             document.getElementById(`host-tab-${tabName}`).classList.remove('hidden');
 
             if (tabName === 'share') {
-                // حفظ تلقائي لأي سؤال مكتوب في الحقول حالياً قبل توليد الباركود
                 autoSaveDraftQuestionIfAny();
                 await publishRoomAndGenerateQR();
             } else if (tabName === 'results') {
@@ -613,7 +723,143 @@
         };
 
         function autoSaveDraftQuestionIfAny() {
-// ... existing code ... -->
+            const qText = document.getElementById('q-text').value.trim();
+            if (!qText) return false;
+
+            const isPoll = document.getElementById('q-is-poll').checked;
+            const rawOptions = [
+                document.getElementById('opt-0').value.trim(),
+                document.getElementById('opt-1').value.trim(),
+                document.getElementById('opt-2').value.trim(),
+                document.getElementById('opt-3').value.trim()
+            ];
+
+            const validOptions = [];
+            let selectedCorrectRaw = parseInt(document.querySelector('input[name="correct-opt"]:checked').value);
+            let mappedCorrectIndex = 0;
+
+            rawOptions.forEach((optText, idx) => {
+                if (optText !== "") {
+                    if (idx === selectedCorrectRaw) {
+                        mappedCorrectIndex = validOptions.length;
+                    }
+                    validOptions.push(optText);
+                }
+            });
+
+            if (validOptions.length >= 2) {
+                const titleInput = document.getElementById('quiz-title-input').value.trim();
+                if (titleInput) hostQuiz.title = titleInput;
+
+                hostQuiz.questions.push({
+                    id: Date.now() + Math.random(),
+                    text: qText,
+                    options: validOptions,
+                    correctIndex: isPoll ? -1 : mappedCorrectIndex,
+                    isPoll: isPoll
+                });
+
+                document.getElementById('q-text').value = "";
+                document.getElementById('opt-0').value = "";
+                document.getElementById('opt-1').value = "";
+                document.getElementById('opt-2').value = "";
+                document.getElementById('opt-3').value = "";
+                document.querySelector('input[name="correct-opt"][value="0"]').checked = true;
+
+                saveQuizData();
+                renderHostQuestions();
+                return true;
+            }
+            return false;
+        }
+
+        window.saveAndGenerateQRNow = function() {
+            const savedDraft = autoSaveDraftQuestionIfAny();
+            if (hostQuiz.questions.length === 0) {
+                showToast("اكتب نص السؤال وخيارين على الأقل أولاً!", "warning");
+                return;
+            }
+            if (savedDraft) {
+                showToast("تم حفظ السؤال وتوليد باركود الدخول بنجاح!", "success");
+            }
+            setHostTab('share');
+        };
+
+        window.togglePollMode = function() {
+            const isPoll = document.getElementById('q-is-poll').checked;
+            const radios = document.querySelectorAll('.correct-radio');
+            const hint = document.getElementById('correct-hint');
+            radios.forEach(r => {
+                r.disabled = isPoll;
+                r.style.opacity = isPoll ? '0.3' : '1';
+            });
+            hint.textContent = isPoll ? "وضع الاستطلاع: كل الاختيارات مقبولة" : "حدد الإجابة الصحيحة بالنقر على الدائرة";
+            hint.className = isPoll ? "text-xs font-bold text-amber-600" : "text-xs font-bold text-emerald-600";
+        };
+
+        window.addQuestion = function() {
+            const titleInput = document.getElementById('quiz-title-input').value.trim();
+            if (titleInput) hostQuiz.title = titleInput;
+
+            const qText = document.getElementById('q-text').value.trim();
+            const isPoll = document.getElementById('q-is-poll').checked;
+            const rawOptions = [
+                document.getElementById('opt-0').value.trim(),
+                document.getElementById('opt-1').value.trim(),
+                document.getElementById('opt-2').value.trim(),
+                document.getElementById('opt-3').value.trim()
+            ];
+
+            if (!qText) {
+                showToast("يرجى كتابة نص السؤال أولاً!", "warning");
+                return;
+            }
+
+            const validOptions = [];
+            let selectedCorrectRaw = parseInt(document.querySelector('input[name="correct-opt"]:checked').value);
+            let mappedCorrectIndex = 0;
+
+            rawOptions.forEach((optText, idx) => {
+                if (optText !== "") {
+                    if (idx === selectedCorrectRaw) {
+                        mappedCorrectIndex = validOptions.length;
+                    }
+                    validOptions.push(optText);
+                }
+            });
+
+            if (validOptions.length < 2) {
+                showToast("يرجى كتابة خيارين على الأقل!", "warning");
+                return;
+            }
+
+            hostQuiz.questions.push({
+                id: Date.now() + Math.random(),
+                text: qText,
+                options: validOptions,
+                correctIndex: isPoll ? -1 : mappedCorrectIndex,
+                isPoll: isPoll
+            });
+
+            document.getElementById('q-text').value = "";
+            document.getElementById('opt-0').value = "";
+            document.getElementById('opt-1').value = "";
+            document.getElementById('opt-2').value = "";
+            document.getElementById('opt-3').value = "";
+            document.querySelector('input[name="correct-opt"][value="0"]').checked = true;
+
+            saveQuizData();
+            renderHostQuestions();
+            showToast("تمت إضافة السؤال بنجاح!", "success");
+        };
+
+        window.deleteQuestion = function(index) {
+            hostQuiz.questions.splice(index, 1);
+            saveQuizData();
+            renderHostQuestions();
+            showToast("تم حذف السؤال", "info");
+        };
+
         window.clearAllQuestions = function() {
             hostQuiz.questions = [];
             hostQuiz.roomId = null;
@@ -631,7 +877,108 @@
         };
 
         window.loadSampleQuestions = function() {
-// ... existing code ... -->
+            hostQuiz.title = "تحدي الذكاء والمعرفة";
+            document.getElementById('quiz-title-input').value = hostQuiz.title;
+            hostQuiz.questions = [
+                {
+                    id: 1,
+                    text: "ما هي أكبر قارة في العالم من حيث المساحة؟",
+                    options: ["أفريقيا", "آسيا", "أوروبا", "أمريكا الشمالية"],
+                    correctIndex: 1,
+                    isPoll: false
+                },
+                {
+                    id: 2,
+                    text: "أي لغة برمجة تُستخدم بشكل أساسي لتطوير صفحات الويب التفاعلية؟",
+                    options: ["Python", "JavaScript", "C++", "Swift"],
+                    correctIndex: 1,
+                    isPoll: false
+                },
+                {
+                    id: 3,
+                    text: "ما هو مشروبك المفضل أثناء العمل أو الدراسة؟ (سؤال استطلاع)",
+                    options: ["القهوة السوداء", "الشاي", "العصائر الطازجة", "الماء فقط"],
+                    correctIndex: -1,
+                    isPoll: true
+                }
+            ];
+            saveQuizData();
+            renderHostQuestions();
+            showToast("تمت إضافة 3 أسئلة تجريبية جاهزة!", "success");
+        };
+
+        function saveQuizData() {
+            const titleInput = document.getElementById('quiz-title-input').value.trim();
+            if (titleInput) hostQuiz.title = titleInput;
+        }
+
+        function renderHostQuestions() {
+            const container = document.getElementById('questions-list-container');
+            const emptyState = document.getElementById('empty-questions-state');
+            const countBadge = document.getElementById('questions-count');
+            const clearBtn = document.getElementById('btn-clear-all');
+            const proceedBox = document.getElementById('proceed-to-qr-box');
+
+            countBadge.textContent = hostQuiz.questions.length;
+
+            if (hostQuiz.questions.length === 0) {
+                container.innerHTML = "";
+                emptyState.classList.remove('hidden');
+                clearBtn.classList.add('hidden');
+                proceedBox.classList.add('hidden');
+                return;
+            }
+
+            emptyState.classList.add('hidden');
+            clearBtn.classList.remove('hidden');
+            proceedBox.classList.remove('hidden');
+
+            container.innerHTML = hostQuiz.questions.map((q, idx) => {
+                const optionsHtml = q.options.map((opt, optIdx) => {
+                    const isCorrect = !q.isPoll && optIdx === q.correctIndex;
+                    return `
+                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold ${isCorrect ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-600'}">
+                            ${isCorrect ? '<i class="fa-solid fa-check text-emerald-600"></i>' : ''}
+                            ${escapeHTML(opt)}
+                        </span>
+                    `;
+                }).join('');
+
+                return `
+                    <div class="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:border-primary-200 transition flex items-start justify-between gap-3">
+                        <div class="space-y-2">
+                            <div class="flex items-center gap-2">
+                                <span class="w-6 h-6 rounded-lg bg-primary-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">${idx + 1}</span>
+                                <h4 class="font-bold text-slate-900 text-sm sm:text-base">${escapeHTML(q.text)}</h4>
+                                ${q.isPoll ? '<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">استطلاع</span>' : ''}
+                            </div>
+                            <div class="flex flex-wrap gap-1.5 pr-8">
+                                ${optionsHtml}
+                            </div>
+                        </div>
+                        <button onclick="deleteQuestion(${idx})" class="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition shrink-0" title="حذف السؤال">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // بناء رابط الدخول المباشر للمتسابق (يدعم ? و # معاً لضمان عدم ضياع المعاملات أبداً)
+        function buildPlayerShareUrl() {
+            if (!hostQuiz.roomId) {
+                hostQuiz.roomId = 'room_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6);
+            }
+            const compactQuiz = {
+                t: hostQuiz.title,
+                q: hostQuiz.questions.map(q => [q.text, q.options, q.correctIndex, q.isPoll ? 1 : 0])
+            };
+            const compressedData = LZString.compressToEncodedURIComponent(JSON.stringify(compactQuiz));
+            const baseUrl = window.location.href.split('?')[0].split('#')[0];
+            const queryString = `play=1&room=${encodeURIComponent(hostQuiz.roomId)}&d=${compressedData}`;
+            return `${baseUrl}?${queryString}#${queryString}`;
+        }
+
         // إنشاء غرفة المسابقة وتوليد رابط دخول مضغوط + متزامن مع السحابة
         async function publishRoomAndGenerateQR() {
             if (hostQuiz.questions.length === 0) {
@@ -650,19 +997,9 @@
             qrContainer.classList.add('hidden');
             qrContainer.innerHTML = "";
 
-            if (!hostQuiz.roomId) {
-                hostQuiz.roomId = 'room_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6);
-            }
-
-            // ضغط الأسئلة في الرابط ليفتح اللاعب فوراً (0ms)
-            const compactQuiz = {
-                t: hostQuiz.title,
-                q: hostQuiz.questions.map(q => [q.text, q.options, q.correctIndex, q.isPoll ? 1 : 0])
-            };
-            const compressedData = LZString.compressToEncodedURIComponent(JSON.stringify(compactQuiz));
-
-            const baseUrl = window.location.href.split('?')[0];
-            const shareUrl = `${baseUrl}?room=${encodeURIComponent(hostQuiz.roomId)}&d=${compressedData}`;
+            const shareUrl = buildPlayerShareUrl();
+            const urlDisplayInput = document.getElementById('share-url-display');
+            if (urlDisplayInput) urlDisplayInput.value = shareUrl;
 
             // عرض الباركود فوراً دون انتظار السحابة
             qrLoading.classList.add('hidden');
@@ -676,7 +1013,7 @@
                 correctLevel: QRCode.CorrectLevel.L
             });
 
-            // بدء الاستماع التلقائي لنتائج اللاعبين فوراً (قبل أن يبدأ أي لاعب)
+            // بدء الاستماع التلقائي لنتائج اللاعبين فوراً
             subscribeToRoomResults(hostQuiz.roomId);
 
             // رفع نسخة احتياطية للسحابة في الخلفية
@@ -698,8 +1035,23 @@
             }
         }
 
-        function getShareUrl() {
-// ... existing code ... -->
+        window.copyShareLink = function() {
+            if (hostQuiz.questions.length === 0) return;
+            const url = buildPlayerShareUrl();
+            copyTextFallback(url, "تم نسخ رابط دخول اللاعبين! أرسله للمتسابقين مباشرة.");
+        };
+
+        window.testPlayAsParticipant = async function() {
+            if (hostQuiz.questions.length === 0) return;
+            if (!hostQuiz.roomId) {
+                await publishRoomAndGenerateQR();
+            }
+            const shareUrl = buildPlayerShareUrl();
+            const hashPart = shareUrl.split('#')[1];
+            window.location.hash = hashPart;
+            await handlePlayerEntry(hostQuiz.roomId, null);
+        };
+
         // =========================================================
         // الاستماع الفوري التلقائي لنتائج اللاعبين (REAL-TIME + POLLING)
         // =========================================================
@@ -757,18 +1109,16 @@
                 pollingIntervalId = null;
             }
 
-            // تشغيل فحص دوري تلقائي كل ثانيتين لضمان عدم فوات أي نتيجة أبداً حتى لو تقطع الاتصال اللحظي
+            // تشغيل فحص دوري تلقائي كل ثانيتين لضمان عدم فوات أي نتيجة أبداً
             pollingIntervalId = setInterval(() => {
                 if (hostQuiz.roomId === roomId) {
                     fetchRoomResultsOnce(roomId);
                 }
             }, 2500);
 
-            // انتظار المصادقة أولاً قبل فتح قناة الاستماع السحابية المباشرة
             const user = await ensureAuthenticated();
             if (!user) return;
 
-            // جلب فوري أولي
             await fetchRoomResultsOnce(roomId);
 
             try {
@@ -799,9 +1149,287 @@
         // =========================================================
         // الاستيراد اليدوي لكود النتيجة (خيار احتياطي مضمون)
         // =========================================================
-// ... existing code ... -->
+        window.openManualImportModal = function() {
+            document.getElementById('manual-result-code-input').value = "";
+            document.getElementById('manual-import-modal').classList.remove('hidden');
+        };
+
+        window.closeManualImportModal = function() {
+            document.getElementById('manual-import-modal').classList.add('hidden');
+        };
+
+        window.importManualResultCode = function() {
+            const raw = document.getElementById('manual-result-code-input').value.trim();
+            if (!raw) {
+                showToast("يرجى لصق كود النتيجة أولاً!", "warning");
+                return;
+            }
+            try {
+                const jsonStr = LZString.decompressFromEncodedURIComponent(raw);
+                if (!jsonStr) throw new Error("Invalid code");
+                const parsed = JSON.parse(jsonStr);
+                const formatted = {
+                    submissionId: parsed.id || ('manual_' + Date.now()),
+                    playerName: parsed.n,
+                    score: parsed.s,
+                    maxScore: parsed.m,
+                    submittedAt: parsed.t || Date.now(),
+                    answers: (parsed.a || []).map(item => ({
+                        qText: item[0],
+                        chosenText: item[1],
+                        correctText: item[2],
+                        isCorrect: item[3] === 1,
+                        isPoll: item[4] === 1
+                    }))
+                };
+                upsertPlayerResult(formatted);
+                closeManualImportModal();
+                showToast(`تمت إضافة نتيجة اللاعب (${formatted.playerName}) بنجاح!`, "success");
+            } catch (e) {
+                showToast("كود النتيجة غير صالح، تأكد من نسخه كاملاً.", "error");
+            }
+        };
+
+        function renderCollectedResults() {
+            const list = document.getElementById('players-results-list');
+            const emptyState = document.getElementById('empty-results-state');
+            const countSpan = document.getElementById('total-players-count');
+            const badge = document.getElementById('results-badge');
+            const clearBtn = document.getElementById('btn-clear-results');
+            const copyAllBtn = document.getElementById('btn-copy-all-results');
+
+            countSpan.textContent = collectedResults.length;
+
+            if (collectedResults.length > 0) {
+                badge.textContent = collectedResults.length;
+                badge.classList.remove('hidden');
+                clearBtn.classList.remove('hidden');
+                copyAllBtn.classList.remove('hidden');
+                emptyState.classList.add('hidden');
+            } else {
+                badge.classList.add('hidden');
+                clearBtn.classList.add('hidden');
+                copyAllBtn.classList.add('hidden');
+                emptyState.classList.remove('hidden');
+                list.innerHTML = "";
+                return;
+            }
+
+            list.innerHTML = collectedResults.map((res, idx) => {
+                const percentage = res.maxScore > 0 ? Math.round((res.score / res.maxScore) * 100) : 100;
+                let badgeColor = "bg-emerald-100 text-emerald-800";
+                if (res.maxScore > 0 && percentage < 50) badgeColor = "bg-rose-100 text-rose-800";
+                else if (res.maxScore > 0 && percentage < 80) badgeColor = "bg-amber-100 text-amber-800";
+
+                const timeStr = res.submittedAt ? new Date(res.submittedAt).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : '';
+
+                const quickChoicesHtml = (res.answers || []).map((ans, aIdx) => {
+                    let statusDot = 'bg-amber-400';
+                    if (!ans.isPoll) {
+                        statusDot = ans.isCorrect ? 'bg-emerald-500' : 'bg-rose-500';
+                    }
+                    return `
+                        <div class="flex items-center justify-between text-xs py-1 border-b border-slate-100 last:border-0">
+                            <span class="text-slate-500 truncate max-w-[55%]">${aIdx + 1}. ${escapeHTML(ans.qText)}</span>
+                            <span class="font-bold text-slate-800 flex items-center gap-1.5">
+                                <span class="w-2 h-2 rounded-full ${statusDot} shrink-0"></span>
+                                ${escapeHTML(ans.chosenText)}
+                            </span>
+                        </div>
+                    `;
+                }).join('');
+
+                return `
+                    <div class="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm hover:border-primary-300 transition flex flex-col justify-between gap-3 animate-fade-in">
+                        <div>
+                            <div class="flex items-center justify-between mb-3">
+                                <div class="flex items-center gap-2.5">
+                                    <div class="w-9 h-9 rounded-xl bg-primary-100 text-primary-700 font-black flex items-center justify-center text-sm">
+                                        ${escapeHTML(res.playerName.charAt(0))}
+                                    </div>
+                                    <div>
+                                        <h4 class="font-extrabold text-slate-900 text-sm">${escapeHTML(res.playerName)}</h4>
+                                        <span class="text-[11px] text-slate-400">${timeStr ? `وصلت ${timeStr}` : 'اكتمل الآن'}</span>
+                                    </div>
+                                </div>
+                                <span class="px-3 py-1 rounded-xl font-extrabold text-xs ${badgeColor}">
+                                    ${res.maxScore > 0 ? `${res.score} / ${res.maxScore}` : 'مكتمل'}
+                                </span>
+                            </div>
+
+                            <div class="bg-slate-50 rounded-xl p-2.5 space-y-0.5">
+                                ${quickChoicesHtml}
+                            </div>
+                        </div>
+
+                        <button onclick="openPlayerDetailModal(${idx})" class="w-full py-2 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs transition flex items-center justify-center gap-1.5">
+                            <i class="fa-solid fa-eye"></i>
+                            <span>عرض التفاصيل الكاملة للاختيارات</span>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        window.clearAllResults = function() {
+            collectedResults = [];
+            renderCollectedResults();
+            showToast("تم مسح قائمة النتائج المعروضة", "info");
+        };
+
+        window.openPlayerDetailModal = function(index) {
+            const res = collectedResults[index];
+            if (!res) return;
+            currentOpenedPlayerReport = res;
+
+            document.getElementById('modal-player-name').textContent = res.playerName;
+            document.getElementById('modal-player-score').textContent = res.maxScore > 0 ? `${res.score} / ${res.maxScore}` : 'استطلاع';
+
+            const listContainer = document.getElementById('modal-answers-list');
+            listContainer.innerHTML = (res.answers || []).map((ans, idx) => {
+                let cardStyle = "border-slate-200 bg-slate-50";
+                let statusBadge = `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-bold">اختيار رأي</span>`;
+
+                if (!ans.isPoll) {
+                    if (ans.isCorrect) {
+                        cardStyle = "border-emerald-200 bg-emerald-50/60";
+                        statusBadge = `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold"><i class="fa-solid fa-check ml-1"></i>إجابة صحيحة</span>`;
+                    } else {
+                        cardStyle = "border-rose-200 bg-rose-50/60";
+                        statusBadge = `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[11px] font-bold"><i class="fa-solid fa-xmark ml-1"></i>إجابة خاطئة</span>`;
+                    }
+                }
+
+                return `
+                    <div class="p-3.5 rounded-2xl border ${cardStyle} space-y-2">
+                        <div class="flex items-start justify-between gap-2">
+                            <p class="font-bold text-slate-900 text-sm">${idx + 1}. ${escapeHTML(ans.qText)}</p>
+                            ${statusBadge}
+                        </div>
+                        <div class="text-xs space-y-1">
+                            <p class="text-slate-700">اختيار اللاعب: <strong class="text-slate-900">${escapeHTML(ans.chosenText)}</strong></p>
+                            ${(!ans.isPoll && !ans.isCorrect && ans.correctText) ? `<p class="text-emerald-700">الإجابة الصحيحة: <strong>${escapeHTML(ans.correctText)}</strong></p>` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('player-detail-modal').classList.remove('hidden');
+        };
+
+        window.closePlayerDetailModal = function() {
+            document.getElementById('player-detail-modal').classList.add('hidden');
+        };
+
+        window.copySinglePlayerReport = function() {
+            if (!currentOpenedPlayerReport) return;
+            const r = currentOpenedPlayerReport;
+            let text = `📊 تقرير المتسابق: ${r.playerName}\n`;
+            if (r.maxScore > 0) text += `النتيجة: ${r.score} من ${r.maxScore}\n`;
+            text += `------------------------\n`;
+            (r.answers || []).forEach((a, i) => {
+                const icon = a.isPoll ? '🔹' : (a.isCorrect ? '✅' : '❌');
+                text += `${i + 1}. ${a.qText}\n   ${icon} اختياره: ${a.chosenText}\n`;
+            });
+            copyTextFallback(text, "تم نسخ تقرير اللاعب بنجاح!");
+        };
+
+        window.copyAllResultsSummary = function() {
+            if (collectedResults.length === 0) return;
+            let text = `🏆 ملخص نتائج مسابقة: ${hostQuiz.title}\n========================\n`;
+            collectedResults.forEach((r, idx) => {
+                text += `\n👤 ${idx + 1}) ${r.playerName} ${r.maxScore > 0 ? `(${r.score}/${r.maxScore})` : ''}\n`;
+                (r.answers || []).forEach((a, i) => {
+                    const icon = a.isPoll ? '•' : (a.isCorrect ? '✓' : '✗');
+                    text += `   ${i + 1}. ${a.qText} -> [${icon} ${a.chosenText}]\n`;
+                });
+            });
+            copyTextFallback(text, "تم نسخ ملخص جميع اللاعبين واختياراتهم!");
+        };
+
+        // =========================================================
+        // دوال اللاعب / المتسابق (PLAYER FUNCTIONS)
+        // =========================================================
+
+        function parseCompactQuiz(encodedStr) {
+            if (!encodedStr) return null;
+            try {
+                const decompressed = LZString.decompressFromEncodedURIComponent(encodedStr);
+                if (!decompressed) return null;
+                const parsed = JSON.parse(decompressed);
+                return {
+                    title: parsed.t || "مسابقة التحدي",
+                    questions: (parsed.q || []).map((item, idx) => ({
+                        id: idx + 1,
+                        text: item[0],
+                        options: item[1],
+                        correctIndex: item[2],
+                        isPoll: item[3] === 1
+                    }))
+                };
+            } catch (e) {
+                console.warn("Compact decode failed:", e);
+                return null;
+            }
+        }
+
+        async function handlePlayerEntry(roomId, encodedData) {
+            activeRoomId = roomId;
+
+            // إخفاء واجهة المنظم وإظهار واجهة اللاعب فوراً
+            document.getElementById('host-view').classList.add('hidden');
+            document.getElementById('player-view').classList.remove('hidden');
+            document.getElementById('btn-switch-host').classList.remove('hidden');
+
+            // 1. محاولة فك الأسئلة المدمجة في الرابط فوراً (0ms بدون انتظار الشبكة)
+            const instantQuiz = parseCompactQuiz(encodedData);
+            if (instantQuiz && instantQuiz.questions && instantQuiz.questions.length > 0) {
+                activePlayerQuiz = instantQuiz;
+                openPlayerWelcomeScreen();
+                return;
+            }
+
+            // 2. إذا كان المنظم على نفس الجلسة والأسئلة في الذاكرة
+            if (hostQuiz.roomId === roomId && hostQuiz.questions.length > 0) {
+                activePlayerQuiz = {
+                    title: hostQuiz.title,
+                    questions: hostQuiz.questions
+                };
+                openPlayerWelcomeScreen();
+                return;
+            }
+
+            // 3. الجلب من السحابة كخيار احتياطي مع مهلة 5 ثوانٍ فقط
+            document.getElementById('player-loading-screen').classList.remove('hidden');
+            document.getElementById('player-welcome-screen').classList.add('hidden');
+            document.getElementById('player-quiz-screen').classList.add('hidden');
+            document.getElementById('player-result-screen').classList.add('hidden');
+
+            try {
+                if (!db || !roomId) throw new Error("No room data");
+                await ensureAuthenticated();
+                const roomDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'quiz_rooms', roomId);
+                const snap = await withTimeout(getDoc(roomDocRef), 5000);
+                if (!snap.exists()) throw new Error("Room not found");
+
+                const data = snap.data();
+                activePlayerQuiz = {
+                    title: data.title || "مسابقة التحدي",
+                    questions: JSON.parse(data.questionsJson || "[]")
+                };
+
+                if (activePlayerQuiz.questions.length === 0) throw new Error("Empty questions");
+                openPlayerWelcomeScreen();
+            } catch (err) {
+                console.error("Error loading quiz:", err);
+                showToast("تعذر تحميل الأسئلة، تأكد من مسح باركود صحيح أو تحديث الرابط.", "error");
+                switchToHostMode();
+            }
+        }
+
         window.switchToHostMode = function() {
-            window.history.replaceState({}, document.title, window.location.pathname);
+            const cleanUrl = window.location.href.split('?')[0].split('#')[0];
+            window.history.replaceState({}, document.title, cleanUrl);
             document.getElementById('player-view').classList.add('hidden');
             document.getElementById('host-view').classList.remove('hidden');
             document.getElementById('btn-switch-host').classList.add('hidden');
@@ -813,7 +1441,177 @@
         };
 
         function openPlayerWelcomeScreen() {
-// ... existing code ... -->
+            document.getElementById('player-loading-screen').classList.add('hidden');
+            document.getElementById('player-welcome-screen').classList.remove('hidden');
+            document.getElementById('player-quiz-screen').classList.add('hidden');
+            document.getElementById('player-result-screen').classList.add('hidden');
+
+            document.getElementById('player-quiz-title').textContent = activePlayerQuiz.title;
+            document.getElementById('player-total-q').textContent = activePlayerQuiz.questions.length;
+        }
+
+        window.startPlayerQuiz = function() {
+            const nameInput = document.getElementById('player-name-input').value.trim();
+            if (!nameInput) {
+                showToast("يرجى كتابة اسمك أولاً للبدء!", "warning");
+                document.getElementById('player-name-input').focus();
+                return;
+            }
+
+            playerState.name = nameInput;
+            playerState.currentIndex = 0;
+            playerState.answers = new Array(activePlayerQuiz.questions.length).fill(null);
+
+            document.getElementById('player-welcome-screen').classList.add('hidden');
+            document.getElementById('player-quiz-screen').classList.remove('hidden');
+            document.getElementById('player-display-name').textContent = playerState.name;
+            document.getElementById('total-q-num').textContent = activePlayerQuiz.questions.length;
+
+            renderActivePlayerQuestion();
+        };
+
+        function renderActivePlayerQuestion() {
+            const qIndex = playerState.currentIndex;
+            const total = activePlayerQuiz.questions.length;
+            const question = activePlayerQuiz.questions[qIndex];
+
+            document.getElementById('current-q-num').textContent = qIndex + 1;
+            const progressPercent = ((qIndex + 1) / total) * 100;
+            document.getElementById('quiz-progress-bar').style.width = `${progressPercent}%`;
+
+            document.getElementById('active-q-text').textContent = question.text;
+            const typeBadge = document.getElementById('q-type-badge');
+            if (question.isPoll) {
+                typeBadge.classList.remove('hidden');
+            } else {
+                typeBadge.classList.add('hidden');
+            }
+
+            const optionsContainer = document.getElementById('active-q-options');
+            const selectedOpt = playerState.answers[qIndex];
+
+            optionsContainer.innerHTML = question.options.map((optText, idx) => {
+                const isSelected = selectedOpt === idx;
+                const letters = ['أ', 'ب', 'ج', 'د'];
+                return `
+                    <button onclick="selectPlayerOption(${idx})" class="w-full text-right p-4 rounded-2xl border-2 transition flex items-center gap-3.5 ${isSelected ? 'border-primary-600 bg-primary-50/80 shadow-md shadow-primary-500/10' : 'border-slate-200 bg-white hover:border-primary-300 hover:bg-slate-50'}">
+                        <span class="w-8 h-8 rounded-xl font-extrabold text-sm flex items-center justify-center shrink-0 transition ${isSelected ? 'bg-primary-600 text-white' : 'bg-slate-100 text-slate-600'}">
+                            ${letters[idx] || (idx + 1)}
+                        </span>
+                        <span class="font-bold text-sm sm:text-base ${isSelected ? 'text-primary-900' : 'text-slate-800'}">
+                            ${escapeHTML(optText)}
+                        </span>
+                        ${isSelected ? '<i class="fa-solid fa-circle-check text-primary-600 mr-auto text-lg"></i>' : ''}
+                    </button>
+                `;
+            }).join('');
+
+            document.getElementById('btn-prev-q').disabled = (qIndex === 0);
+            const nextBtnText = document.getElementById('btn-next-q-text');
+            if (qIndex === total - 1) {
+                nextBtnText.textContent = "إنهاء وإرسال الإجابات";
+                document.getElementById('btn-next-q').classList.remove('bg-primary-600', 'hover:bg-primary-700');
+                document.getElementById('btn-next-q').classList.add('bg-emerald-600', 'hover:bg-emerald-700');
+            } else {
+                nextBtnText.textContent = "السؤال التالي";
+                document.getElementById('btn-next-q').classList.add('bg-primary-600', 'hover:bg-primary-700');
+                document.getElementById('btn-next-q').classList.remove('bg-emerald-600', 'hover:bg-emerald-700');
+            }
+        }
+
+        window.selectPlayerOption = function(optIndex) {
+            playerState.answers[playerState.currentIndex] = optIndex;
+            renderActivePlayerQuestion();
+        };
+
+        window.prevPlayerQuestion = function() {
+            if (playerState.currentIndex > 0) {
+                playerState.currentIndex--;
+                renderActivePlayerQuestion();
+            }
+        };
+
+        window.nextPlayerQuestion = async function() {
+            const qIndex = playerState.currentIndex;
+            if (playerState.answers[qIndex] === null) {
+                showToast("يرجى اختيار إجابة قبل المتابعة!", "warning");
+                return;
+            }
+
+            if (qIndex < activePlayerQuiz.questions.length - 1) {
+                playerState.currentIndex++;
+                renderActivePlayerQuestion();
+            } else {
+                await finishAndAutoSubmitResult();
+            }
+        };
+
+        // حساب النتيجة وإرسالها تلقائياً إلى لوحة المنظم فور الانتهاء
+        async function finishAndAutoSubmitResult() {
+            let score = 0;
+            let maxScore = 0;
+            const detailedAnswers = [];
+
+            activePlayerQuiz.questions.forEach((q, idx) => {
+                const chosenIdx = playerState.answers[idx];
+                const chosenText = q.options[chosenIdx] || "لم يُجب";
+                const correctText = !q.isPoll && q.correctIndex >= 0 ? q.options[q.correctIndex] : "";
+                let isCorrect = false;
+
+                if (!q.isPoll) {
+                    maxScore++;
+                    if (chosenIdx === q.correctIndex) {
+                        score++;
+                        isCorrect = true;
+                    }
+                }
+
+                detailedAnswers.push({
+                    qText: q.text,
+                    chosenText: chosenText,
+                    correctText: correctText,
+                    isCorrect: isCorrect,
+                    isPoll: q.isPoll
+                });
+            });
+
+            // عرض شاشة النتيجة للاعب فوراً
+            document.getElementById('player-quiz-screen').classList.add('hidden');
+            document.getElementById('player-result-screen').classList.remove('hidden');
+            document.getElementById('finish-player-name').textContent = playerState.name;
+
+            const scoreBox = document.getElementById('player-score-box');
+            if (maxScore > 0) {
+                scoreBox.classList.remove('hidden');
+                document.getElementById('player-final-score').textContent = score;
+                document.getElementById('player-max-score').textContent = maxScore;
+            } else {
+                scoreBox.classList.add('hidden');
+            }
+
+            document.getElementById('player-own-summary').innerHTML = detailedAnswers.map((a, i) => `
+                <div class="flex items-center justify-between py-1.5 border-b border-slate-200/70 last:border-0">
+                    <span class="text-slate-600 font-medium">${i + 1}. ${escapeHTML(a.qText)}</span>
+                    <span class="font-extrabold ${a.isPoll ? 'text-primary-700' : (a.isCorrect ? 'text-emerald-600' : 'text-rose-600')}">
+                        ${escapeHTML(a.chosenText)}
+                    </span>
+                </div>
+            `).join('');
+
+            const submissionId = 'sub_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 7);
+            const payload = {
+                submissionId: submissionId,
+                playerName: playerState.name,
+                score: score,
+                maxScore: maxScore,
+                answers: detailedAnswers,
+                submittedAt: Date.now()
+            };
+            playerState.lastPayload = payload;
+
+            await sendResultToHost(payload);
+        }
+
         async function sendResultToHost(payload) {
             const banner = document.getElementById('submission-status-banner');
             const iconBox = document.getElementById('submission-status-icon');
@@ -862,4 +1660,101 @@
             }
 
             if (sentSuccessfully) {
-// ... existing code ... -->
+                iconBox.className = "w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto mb-3 text-3xl";
+                iconBox.innerHTML = `<i class="fa-solid fa-check"></i>`;
+                banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-2";
+                banner.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i><span>تم إرسال نتيجتك واختياراتك إلى المنظم تلقائياً!</span>`;
+                retryBtn.classList.add('hidden');
+                showToast("تم إرسال نتيجتك للمنظم بنجاح!", "success");
+            } else {
+                iconBox.className = "w-16 h-16 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-3 text-3xl";
+                iconBox.innerHTML = `<i class="fa-solid fa-wifi"></i>`;
+                banner.className = "my-3 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold inline-flex items-center gap-2";
+                banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-600"></i><span>تعذر الإرسال التلقائي عبر الشبكة؛ اضغط إعادة الإرسال أو انسخ كود النتيجة بالأسفل.</span>`;
+                retryBtn.classList.remove('hidden');
+            }
+        }
+
+        window.retrySubmitResult = async function() {
+            if (playerState.lastPayload) {
+                await sendResultToHost(playerState.lastPayload);
+            }
+        };
+
+        window.copyPlayerResultCode = function() {
+            if (!playerState.lastPayload) return;
+            const p = playerState.lastPayload;
+            const compact = {
+                id: p.submissionId,
+                n: p.playerName,
+                s: p.score,
+                m: p.maxScore,
+                t: p.submittedAt,
+                a: (p.answers || []).map(x => [x.qText, x.chosenText, x.correctText || "", x.isCorrect ? 1 : 0, x.isPoll ? 1 : 0])
+            };
+            const code = LZString.compressToEncodedURIComponent(JSON.stringify(compact));
+            copyTextFallback(code, "تم نسخ كود النتيجة! أرسله للمنظم لإضافته فوراً.");
+        };
+
+        // =========================================================
+        // أدوات مساعدة (UTILITIES)
+        // =========================================================
+
+        function showToast(message, type = "info") {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+
+            const styles = {
+                success: "bg-emerald-600 text-white shadow-emerald-500/30",
+                warning: "bg-amber-500 text-white shadow-amber-500/30",
+                error: "bg-rose-600 text-white shadow-rose-500/30",
+                info: "bg-slate-800 text-white shadow-slate-800/30"
+            };
+
+            const icons = {
+                success: "fa-circle-check",
+                warning: "fa-triangle-exclamation",
+                error: "fa-circle-xmark",
+                info: "fa-circle-info"
+            };
+
+            toast.className = `pointer-events-auto px-4 py-3 rounded-2xl shadow-xl font-bold text-xs sm:text-sm flex items-center gap-2.5 animate-fade-in ${styles[type] || styles.info}`;
+            toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info} text-base"></i><span>${escapeHTML(message)}</span>`;
+
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateY(-10px)';
+                toast.style.transition = 'all 0.3s ease';
+                setTimeout(() => toast.remove(), 300);
+            }, 3200);
+        }
+
+        function copyTextFallback(text, successMsg) {
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                showToast(successMsg, "success");
+            } catch (err) {
+                showToast("تعذر النسخ التلقائي، يرجى النسخ يدوياً.", "error");
+            }
+            document.body.removeChild(textarea);
+        }
+
+        function escapeHTML(str) {
+            if (!str) return "";
+            return String(str)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+    </script>
+</body>
+</html>
